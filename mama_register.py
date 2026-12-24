@@ -4,327 +4,370 @@
 
 import os
 import re
+import sys
 import json
 import time
 import base64
 import secrets
 import string
 import requests
-
 from datetime import datetime, timezone
 
+# ============================================================
+# SETTINGS
+# ============================================================
+
 REGISTER_URL = "https://sub.mamalovesyou.xyz/app/register"
-GIST_API = "https://api.github.com/gists"
 
-GIST_ID = os.environ["GIST_ID"]
-GIST_TOKEN = os.environ["GIST_TOKEN"]
+GIST_ID = os.getenv("GIST_ID", "").strip()
+GIST_TOKEN = os.getenv("GIST_TOKEN", "").strip()
 
-REG_FILE = "mama_registration.json"
-CONFIG_FILE = "mama_configs.txt"
+REGISTRATION_FILE = "mama_registration.json"
+CONFIGS_FILE = "mama_configs.txt"
 
-CHARS = string.ascii_letters + string.digits
+USER_AGENTS = [
+    "Happ/4.8.0/Android",
+    "curl/8.0",
+    "Mozilla/5.0 (Linux; Android 16; Mobile) "
+    "AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+]
 
-SCHEMES = (
-    "vless", "vmess", "trojan", "ss", "shadowsocks",
-    "hysteria", "hysteria2", "tuic", "wireguard",
-    "socks", "http", "https"
+RETRY_DELAYS = [5, 10, 20]
+
+URI_PATTERN = re.compile(
+    r'(?:'
+    r'vless|vmess|trojan|ss|shadowsocks|'
+    r'hysteria2|hysteria|tuic|wireguard|socks|http|https'
+    r')://[^\s<>"\'`]+',
+    re.IGNORECASE
 )
 
-session = requests.Session()
+ALPHABET = string.ascii_letters + string.digits
 
 
-def generate():
-    return ''.join(secrets.choice(CHARS) for _ in range(16))
+def random_id(length=16):
+    return ''.join(secrets.choice(ALPHABET) for _ in range(length))
 
 
-def extract_configs(content):
-    if isinstance(content, bytes):
-        text = content.decode("utf-8", errors="replace")
-    else:
-        text = str(content)
-
-    pattern = (
-        r'(?i)\b(?:'
-        + "|".join(re.escape(s) for s in SCHEMES)
-        + r')://[^\s<>"\']+'
-    )
-
-    def find_links(data):
-        found = re.findall(pattern, data)
-        result = []
-
-        for link in found:
-            link = link.rstrip(".,;)]}")
-            if link not in result:
-                result.append(link)
-
-        return result
-
-    links = find_links(text)
-
-    # Попытка декодирования Base64
-    if not links:
-        compact = re.sub(r"\s+", "", text)
-
-        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
-            try:
-                padded = compact + "=" * (-len(compact) % 4)
-                decoded = decoder(padded)
-                decoded_text = decoded.decode(
-                    "utf-8", errors="replace"
-                )
-
-                links = find_links(decoded_text)
-
-                if links:
-                    break
-            except Exception:
-                continue
-
-    return links
+def log(message):
+    print(message, flush=True)
 
 
-# ==========================================
-# GENERATE
-# ==========================================
-
-device_id = generate()
-cap1 = generate()
-cap2 = generate()
-
-capabilities = [cap1, cap2]
-caps_string = ",".join(capabilities)
-
-print("=" * 55)
-print("MAMA VPN REGISTRATION")
-print("=" * 55)
-
-print("Device ID:", device_id)
-print("CAP1:", cap1)
-print("CAP2:", cap2)
-
-
-# ==========================================
+# ============================================================
 # REGISTER
-# ==========================================
+# ============================================================
 
-payload = {
-    "deviceId": device_id,
-    "capabilities": capabilities
-}
+def register():
 
-headers = {
-    "Content-Type": "application/json",
-    "X-Mama-Caps": caps_string,
-    "X-Mama-Lang": "ru"
-}
+    device_id = random_id()
+    cap1 = random_id()
+    cap2 = random_id()
 
-result = {
-    "timestamp": datetime.now(timezone.utc).isoformat(),
-    "deviceId": device_id,
-    "capabilities": capabilities,
-    "X-Mama-Caps": caps_string,
-    "request": payload
-}
+    headers = {
+        "Content-Type": "application/json",
+        "X-Mama-Caps": f"{cap1},{cap2}",
+        "X-Mama-Lang": "ru",
+        "User-Agent": "Happ/4.8.0/Android",
+    }
 
-registration_ok = False
-subscription_url = None
+    payload = {
+        "deviceId": device_id,
+        "capabilities": [cap1, cap2],
+    }
 
-try:
-    response = session.post(
-        REGISTER_URL,
-        headers=headers,
-        json=payload,
-        timeout=30
-    )
-
-    result["http_status"] = response.status_code
+    log("=" * 60)
+    log("MAMA VPN REGISTRATION")
+    log("=" * 60)
+    log("Создаём новый Device ID и capabilities...")
 
     try:
-        api_data = response.json()
-    except ValueError:
-        api_data = response.text
-
-    result["response"] = api_data
-
-    print("\nRegistration HTTP:", response.status_code)
-
-    if response.ok and isinstance(api_data, dict):
-        registration_ok = True
-
-        subscription = api_data.get("subscription", {})
-
-        if isinstance(subscription, dict):
-            subscription_url = subscription.get("url")
-
-except requests.RequestException as e:
-    result["registration_error"] = str(e)
-    print("Registration ERROR:", e)
-
-
-# ==========================================
-# DOWNLOAD SUBSCRIPTION WITH RETRIES
-# ==========================================
-
-configs = []
-subscription_ok = False
-
-if subscription_url:
-    result["subscription_url"] = subscription_url
-
-    delays = [5, 10, 20, 30, 60]
-
-    for attempt in range(1, 6):
-        print(
-            f"\nSubscription download "
-            f"[{attempt}/5]"
+        response = requests.post(
+            REGISTER_URL,
+            headers=headers,
+            json=payload,
+            timeout=30,
         )
 
-        try:
-            sub_response = session.get(
-                subscription_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0",
-                    "Accept": "*/*"
-                },
-                timeout=60
-            )
+        log(f"Registration HTTP: {response.status_code}")
 
-            print("HTTP:", sub_response.status_code)
+        if response.status_code not in (200, 201):
+            log("Ошибка регистрации:")
+            log(response.text[:1500])
+            return None
 
-            if sub_response.status_code in (
-                429, 500, 502, 503, 504
-            ):
-                if attempt < 5:
-                    print(
-                        f"Temporary server error. "
-                        f"Waiting {delays[attempt-1]} seconds..."
-                    )
-                    time.sleep(delays[attempt-1])
-                    continue
+        data = response.json()
 
-            sub_response.raise_for_status()
+        log("Регистрация успешна.")
+        log(f"Username: {data.get('username', 'unknown')}")
+        log(f"Tier: {data.get('tier', 'unknown')}")
+        log(f"Status: {data.get('status', 'unknown')}")
 
-            configs = extract_configs(sub_response.content)
+        return data
 
-            if configs:
-                subscription_ok = True
-                result["subscription_http_status"] = (
-                    sub_response.status_code
+    except Exception as e:
+        log(f"Registration exception: {e}")
+        return None
+
+
+# ============================================================
+# SUBSCRIPTION DOWNLOAD
+# ============================================================
+
+def download_subscription(url):
+
+    session = requests.Session()
+
+    for attempt in range(1, len(RETRY_DELAYS) + 2):
+
+        log("")
+        log(f"DOWNLOAD ROUND {attempt}")
+        log("-" * 50)
+
+        for ua_index, user_agent in enumerate(USER_AGENTS, 1):
+
+            headers = {
+                "User-Agent": user_agent,
+                "Accept": "*/*",
+                "Accept-Encoding": "gzip, deflate",
+                "Connection": "close",
+            }
+
+            log(f"[UA {ua_index}/{len(USER_AGENTS)}] {user_agent}")
+
+            try:
+                response = session.get(
+                    url,
+                    headers=headers,
+                    timeout=(15, 45),
+                    allow_redirects=True,
                 )
-                result["configs_count"] = len(configs)
-                print("Configs found:", len(configs))
-                break
 
-            print("No configuration links found.")
+                log(f"HTTP: {response.status_code}")
+                log(f"Bytes: {len(response.content)}")
 
-            result["configs_count"] = 0
-            result["subscription_error"] = (
-                "Subscription downloaded but no links found"
-            )
+                if response.status_code == 200 and response.content:
+
+                    log("Подписка успешно скачана.")
+                    log(f"Final URL host: {response.url.split('/')[2]}")
+
+                    return response.text
+
+                log("Неудачный ответ. Пробуем следующий User-Agent.")
+
+            except requests.RequestException as e:
+                log(f"Request error: {e}")
+                log("Пробуем следующий User-Agent.")
+
+        if attempt <= len(RETRY_DELAYS):
+            delay = RETRY_DELAYS[attempt - 1]
+            log("")
+            log(f"Все User-Agent не сработали. Пауза {delay} сек.")
+            time.sleep(delay)
+
+    session.close()
+
+    log("Не удалось скачать подписку после всех попыток.")
+    return None
+
+
+# ============================================================
+# CONFIG EXTRACTION
+# ============================================================
+
+def extract_uris(text):
+
+    if not text:
+        return []
+
+    candidates = [text]
+    seen_texts = {text}
+
+    # Пробуем декодировать Base64, если содержимое закодировано.
+    current = text.strip()
+
+    for _ in range(3):
+
+        compact = re.sub(r'\s+', '', current)
+
+        if not compact or len(compact) < 16:
             break
 
-        except requests.RequestException as e:
-            print("Download error:", e)
+        try:
+            padded = compact + "=" * (-len(compact) % 4)
 
-            result["subscription_error"] = str(e)
+            decoded = base64.urlsafe_b64decode(
+                padded.encode("ascii")
+            ).decode("utf-8", errors="ignore")
 
-            if attempt < 5:
-                print(
-                    f"Waiting {delays[attempt-1]} seconds..."
-                )
-                time.sleep(delays[attempt-1])
+            if not decoded or decoded in seen_texts:
+                break
 
-else:
-    result["subscription_error"] = "Subscription URL not found"
+            seen_texts.add(decoded)
+            candidates.append(decoded)
+            current = decoded
+
+        except Exception:
+            break
+
+    results = []
+    seen = set()
+
+    for candidate in candidates:
+
+        for match in URI_PATTERN.findall(candidate):
+
+            uri = match.rstrip(".,;)]}")
+
+            if uri and uri not in seen:
+                seen.add(uri)
+                results.append(uri)
+
+    return results
 
 
-# ==========================================
-# PREPARE GIST
-# ==========================================
+# ============================================================
+# GIST UPDATE
+# ============================================================
 
-gist_files = {
-    REG_FILE: {
-        "content": json.dumps(
-            result,
-            ensure_ascii=False,
-            indent=2
+def update_gist(registration_data, configs=None):
+
+    if not GIST_ID or not GIST_TOKEN:
+        log("ОШИБКА: GIST_ID или GIST_TOKEN не заданы.")
+        return False
+
+    gist_url = f"https://api.github.com/gists/{GIST_ID}"
+
+    headers = {
+        "Authorization": f"Bearer {GIST_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "MamaVPN-Updater",
+    }
+
+    registration_data["_updated_at"] = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    files = {
+        REGISTRATION_FILE: {
+            "content": json.dumps(
+                registration_data,
+                ensure_ascii=False,
+                indent=2,
+            )
+        }
+    }
+
+    if configs:
+        files[CONFIGS_FILE] = {
+            "content": "\n".join(configs) + "\n"
+        }
+        log(f"В Gist записываем конфигурации: {len(configs)}")
+    else:
+        log("Новых конфигураций нет.")
+        log("Существующий mama_configs.txt оставляем без изменений.")
+
+    payload = {
+        "files": files
+    }
+
+    try:
+        response = requests.patch(
+            gist_url,
+            headers=headers,
+            json=payload,
+            timeout=30,
         )
-    }
-}
 
-# ВАЖНО:
-# Если конфиги получены, обновляем файл.
-# Если нет — не трогаем старый файл в Gist.
+        log(f"Gist HTTP: {response.status_code}")
 
-if configs:
-    gist_files[CONFIG_FILE] = {
-        "content": "\n".join(configs) + "\n"
-    }
+        if response.status_code == 200:
+            log("Gist успешно обновлён.")
+            return True
 
-    print("\nUpdating config file:", CONFIG_FILE)
+        log("Ошибка обновления Gist:")
+        log(response.text[:2000])
+        return False
 
-else:
-    print(
-        "\nNo new configs. "
-        "Previous Gist config file will be preserved."
+    except requests.RequestException as e:
+        log(f"Gist exception: {e}")
+        return False
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+
+    log("=" * 60)
+    log("MAMA VPN COLLECTOR")
+    log(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+    log("=" * 60)
+
+    if not GIST_ID or not GIST_TOKEN:
+        log("Не заданы GIST_ID / GIST_TOKEN.")
+        sys.exit(1)
+
+    # 1. Registration
+    registration = register()
+
+    if not registration:
+        log("Регистрация не удалась.")
+        sys.exit(1)
+
+    # 2. Subscription URL
+    subscription = registration.get("subscription") or {}
+    subscription_url = subscription.get("url")
+
+    if not subscription_url:
+        log("В ответе регистрации отсутствует subscription.url.")
+        update_gist(registration)
+        sys.exit(1)
+
+    # 3. Download
+    subscription_text = download_subscription(subscription_url)
+
+    if subscription_text is None:
+        log("Подписка недоступна.")
+        update_gist(registration)
+        sys.exit(1)
+
+    # 4. Extract configs
+    configs = extract_uris(subscription_text)
+
+    log("")
+    log("=" * 60)
+    log(f"Найдено конфигураций: {len(configs)}")
+    log("=" * 60)
+
+    for index, uri in enumerate(configs, 1):
+        scheme = uri.split("://", 1)[0]
+        log(f"{index}. {scheme}")
+
+    # 5. Update Gist
+    gist_ok = update_gist(
+        registration,
+        configs if configs else None,
     )
 
+    if not configs:
+        log("Конфигурации не найдены. Старый файл сохранён.")
+        sys.exit(1)
 
-# ==========================================
-# UPDATE GIST
-# ==========================================
+    if not gist_ok:
+        log("Не удалось сохранить результат в Gist.")
+        sys.exit(1)
 
-print("\nUpdating GitHub Gist...")
-
-gist_headers = {
-    "Authorization": f"Bearer {GIST_TOKEN}",
-    "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28"
-}
-
-try:
-    gist_response = session.patch(
-        f"{GIST_API}/{GIST_ID}",
-        headers=gist_headers,
-        json={
-            "files": gist_files
-        },
-        timeout=30
-    )
-
-    print("Gist HTTP:", gist_response.status_code)
-
-    if not gist_response.ok:
-        print(gist_response.text)
-        raise SystemExit(1)
-
-    gist_data = gist_response.json()
-
-    print("Gist updated successfully!")
-    print("Gist URL:", gist_data.get("html_url"))
-
-    print("\nFiles saved:")
-
-    for filename in gist_files:
-        print("-", filename)
-
-except requests.RequestException as e:
-    print("Gist ERROR:", e)
-    raise SystemExit(1)
+    log("")
+    log("=" * 60)
+    log("ГОТОВО")
+    log(f"Username: {registration.get('username', 'unknown')}")
+    log(f"Конфигураций: {len(configs)}")
+    log("Gist обновлён.")
+    log("=" * 60)
 
 
-# ==========================================
-# SUMMARY
-# ==========================================
-
-print("\n" + "=" * 55)
-print("FINISHED")
-print("Registration:", registration_ok)
-print("Subscription:", subscription_ok)
-print("Configs found:", len(configs))
-print("Gist: SAVED")
-print("=" * 55)
-
-if not registration_ok or not subscription_ok or not configs:
-    raise SystemExit(1)
+if __name__ == "__main__":
+    main()
