@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
   schedule:
-    - cron: "4 2 * 4 3"
+    - cron: "4 2 * 3 4"
 
 permissions:
   contents: read
@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   register:
-    name: Generate Device and Register
     runs-on: ubuntu-latest
 
     steps:
@@ -30,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run registration
+      - name: Register and collect configs
         env:
           GIST_ID: ${{ secrets.GIST_ID }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
