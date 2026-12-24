@@ -1,0 +1,32 @@
+
+name: Mama Subscription Connectivity Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Test Subscription Access
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install requests
+          sudo apt-get update -qq
+          sudo apt-get install -y curl
+
+      - name: Run diagnostics
+        run: python mama_subscription_test.py
