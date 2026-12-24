@@ -1,0 +1,37 @@
+name: Mama VPN Registration
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    - cron: "4 2 * 4 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mama-registration
+  cancel-in-progress: false
+
+jobs:
+  register:
+    name: Generate Device and Register
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run registration
+        env:
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        run: python mama_register.py
